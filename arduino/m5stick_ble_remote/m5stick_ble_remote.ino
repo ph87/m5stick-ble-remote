@@ -1,0 +1,97 @@
+#include <Arduino.h>
+#include <M5Unified.h>
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEServer.h>
+#include <BLEHIDDevice.h>
+#include <HIDTypes.h>
+
+static constexpr uint8_t REPORT_ID_KEYBOARD = 1;
+
+BLEHIDDevice *hid;
+BLECharacteristic *inputKeyboard;
+bool bleConnected = false;
+
+class ServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer *pServer) override { bleConnected = true; }
+  void onDisconnect(BLEServer *pServer) override {
+    bleConnected = false;
+    pServer->startAdvertising();
+  }
+};
+
+void sendKeyboard(uint8_t keycode) {
+  if (!bleConnected) return;
+  uint8_t report[8] = {0, 0, keycode, 0, 0, 0, 0, 0};
+  inputKeyboard->setValue(report, sizeof(report));
+  inputKeyboard->notify();
+  delay(8);
+  uint8_t releaseReport[8] = {0};
+  inputKeyboard->setValue(releaseReport, sizeof(releaseReport));
+  inputKeyboard->notify();
+}
+
+// Fixed mapping requested:
+// BtnA -> NEXT page (Down Arrow)
+// BtnB -> PREV page (Up Arrow)
+void doNextAction() { sendKeyboard(0x51); } // HID Down Arrow
+void doPrevAction() { sendKeyboard(0x52); } // HID Up Arrow
+
+void setupBle() {
+  BLEDevice::init("Page Remote");
+  BLEServer *server = BLEDevice::createServer();
+  server->setCallbacks(new ServerCallbacks());
+
+  hid = new BLEHIDDevice(server);
+  inputKeyboard = hid->inputReport(REPORT_ID_KEYBOARD);
+
+  hid->manufacturer()->setValue("M5Stack");
+  hid->pnp(0x02, 0xe502, 0xa111, 0x0210);
+  hid->hidInfo(0x00, 0x01);
+
+  const uint8_t reportMap[] = {
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
+    0x85, REPORT_ID_KEYBOARD,
+    0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+    0x95, 0x06, 0x75, 0x08,
+    0x15, 0x00, 0x26, 0xE7, 0x00,
+    0x05, 0x07, 0x19, 0x00, 0x29, 0xE7,
+    0x81, 0x00,
+    0xC0
+  };
+
+  hid->reportMap((uint8_t *)reportMap, sizeof(reportMap));
+  hid->startServices();
+
+  BLESecurity *security = new BLESecurity();
+  security->setAuthenticationMode(ESP_LE_AUTH_NO_BOND);
+
+  BLEAdvertising *advertising = server->getAdvertising();
+  advertising->setAppearance(HID_KEYBOARD);
+  advertising->addServiceUUID(hid->hidService()->getUUID());
+  advertising->start();
+  hid->setBatteryLevel(100);
+}
+
+void setup() {
+  auto cfg = M5.config();
+  M5.begin(cfg);
+
+  // Turn display off (requested)
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+
+  Serial.begin(115200);
+  setupBle();
+}
+
+void loop() {
+  M5.update();
+
+  if (M5.BtnA.wasPressed()) doNextAction();
+  if (M5.BtnB.wasPressed()) doPrevAction();
+
+  delay(5);
+}
