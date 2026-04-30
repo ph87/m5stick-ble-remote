@@ -13,7 +13,10 @@ BLECharacteristic *inputKeyboard;
 bool bleConnected = false;
 
 class ServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer *pServer) override { bleConnected = true; }
+  void onConnect(BLEServer *pServer) override {
+    bleConnected = true;
+    pServer->getAdvertising()->stop();
+  }
   void onDisconnect(BLEServer *pServer) override {
     bleConnected = false;
     pServer->startAdvertising();
@@ -31,7 +34,7 @@ void sendKeyboard(uint8_t keycode) {
   inputKeyboard->notify();
 }
 
-// Fixed mapping requested:
+// Mapping:
 // BtnA -> NEXT page (Down Arrow)
 // BtnB -> PREV page (Up Arrow)
 void doNextAction() { sendKeyboard(0x51); } // HID Down Arrow
@@ -71,17 +74,27 @@ void setupBle() {
   BLEAdvertising *advertising = server->getAdvertising();
   advertising->setAppearance(HID_KEYBOARD);
   advertising->addServiceUUID(hid->hidService()->getUUID());
+  advertising->setMinInterval(0x100);  // 160ms (in 0.625ms units)
+  advertising->setMaxInterval(0x200);  // 320ms
   advertising->start();
   hid->setBatteryLevel(100);
 }
 
 void setup() {
   auto cfg = M5.config();
+  cfg.internal_imu = false;
+  cfg.internal_rtc = false;
+  cfg.internal_mic = false;
+  cfg.internal_spk = false;
+  cfg.output_power = false;
+  cfg.clear_display = false;
   M5.begin(cfg);
 
-  // Turn display off (requested)
+  // Display off
   M5.Display.setBrightness(0);
   M5.Display.sleep();
+
+  setCpuFrequencyMhz(80);
 
   Serial.begin(115200);
   setupBle();
@@ -90,8 +103,15 @@ void setup() {
 void loop() {
   M5.update();
 
+  // Verified mapping on M5StickC Plus2 by on-device debug:
+  // physical A -> M5.BtnA, physical B -> M5.BtnB
+#if defined(ARDUINO_M5STACK_STICKC_PLUS2)
+  if (M5.BtnA.wasPressed()) doNextAction(); // physical A
+  if (M5.BtnB.wasPressed()) doPrevAction(); // physical B
+#else
   if (M5.BtnA.wasPressed()) doNextAction();
   if (M5.BtnB.wasPressed()) doPrevAction();
+#endif
 
-  delay(5);
+  delay(50);
 }
