@@ -5,17 +5,28 @@
 #include <BLEServer.h>
 #include <BLEHIDDevice.h>
 #include <HIDTypes.h>
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 
 static constexpr uint8_t REPORT_ID_KEYBOARD = 1;
+static constexpr uint32_t IDLE_SLEEP_MS = 5 * 60 * 1000;
+static constexpr gpio_num_t STICKS3_BTN_A_GPIO = GPIO_NUM_11;
+static constexpr gpio_num_t STICKS3_BTN_B_GPIO = GPIO_NUM_12;
 
 BLEHIDDevice *hid;
 BLECharacteristic *inputKeyboard;
 bool bleConnected = false;
+uint32_t lastActivityMs = 0;
+
+void markActivity() {
+  lastActivityMs = millis();
+}
 
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer *pServer) override {
     bleConnected = true;
     pServer->getAdvertising()->stop();
+    markActivity();
   }
   void onDisconnect(BLEServer *pServer) override {
     bleConnected = false;
@@ -23,8 +34,36 @@ class ServerCallbacks : public BLEServerCallbacks {
   }
 };
 
+void prepareSleep() {
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+  BLEDevice::deinit(false);
+}
+
+void enterDeepSleep() {
+  prepareSleep();
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  const uint64_t wakeMask = (1ULL << STICKS3_BTN_A_GPIO) | (1ULL << STICKS3_BTN_B_GPIO);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_LOW));
+  ESP_ERROR_CHECK(rtc_gpio_pullup_dis(STICKS3_BTN_A_GPIO));
+  ESP_ERROR_CHECK(rtc_gpio_pullup_dis(STICKS3_BTN_B_GPIO));
+  ESP_ERROR_CHECK(rtc_gpio_pulldown_en(STICKS3_BTN_A_GPIO));
+  ESP_ERROR_CHECK(rtc_gpio_pulldown_en(STICKS3_BTN_B_GPIO));
+  while (!digitalRead(static_cast<uint8_t>(STICKS3_BTN_A_GPIO))
+      || !digitalRead(static_cast<uint8_t>(STICKS3_BTN_B_GPIO))) {
+    delay(10);
+  }
+  esp_deep_sleep_start();
+#else
+  M5.Power.deepSleep(0, false);
+#endif
+}
+
 void sendKeyboard(uint8_t keycode) {
   if (!bleConnected) return;
+  markActivity();
   uint8_t report[8] = {0, 0, keycode, 0, 0, 0, 0, 0};
   inputKeyboard->setValue(report, sizeof(report));
   inputKeyboard->notify();
@@ -97,6 +136,7 @@ void setup() {
   setCpuFrequencyMhz(80);
 
   Serial.begin(115200);
+  markActivity();
   setupBle();
 }
 
@@ -112,6 +152,10 @@ void loop() {
   if (M5.BtnA.wasPressed()) doNextAction();
   if (M5.BtnB.wasPressed()) doPrevAction();
 #endif
+
+  if (millis() - lastActivityMs >= IDLE_SLEEP_MS) {
+    enterDeepSleep();
+  }
 
   delay(50);
 }
